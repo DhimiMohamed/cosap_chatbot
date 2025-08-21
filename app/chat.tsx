@@ -1,3 +1,4 @@
+// app\chat.tsx
 import MicrophoneButton from "@/components/MicrophoneButton";
 import { IconSymbol } from "@/components/ui/IconSymbol";
 import { sendChatPrompt } from "@/services/chat";
@@ -12,18 +13,22 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  Alert,
 } from "react-native";
+import { useRouter } from "expo-router";
 
 export default function ChatScreen() {
   const [messages, setMessages] = useState<any[]>([]);
   const [input, setInput] = useState("");
-  const flatListRef = useRef<FlatList<any>>(null);
   const [loading, setLoading] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
+  const flatListRef = useRef<FlatList<any>>(null);
+  const router = useRouter();
 
   const sendMessage = async (messageText?: string) => {
     const textToSend = (messageText ?? input).trim();
     if (textToSend === "") return;
+    
     console.log("Sending prompt:", textToSend);
     setMessages((prev) => [
       ...prev,
@@ -31,11 +36,13 @@ export default function ChatScreen() {
     ]);
     setInput("");
     setLoading(true);
+    
     try {
       const token = await AsyncStorage.getItem("userToken");
       const userId = await AsyncStorage.getItem("userId");
       const data = await sendChatPrompt(textToSend, token || "", userId || "");
       console.log("API response:", data);
+      
       if (data.output) {
         setMessages((prev) => [
           ...prev,
@@ -58,15 +65,19 @@ export default function ChatScreen() {
   };
 
   const handleTextRecognized = (text: string) => {
-    // Add the transcribed text output as a system response
-    setMessages((prev) => [
-      ...prev,
-      { id: Date.now(), text: text, fromMe: false },
-    ]);
+    // Send the transcribed text as a message
+    if (text.trim()) {
+      sendMessage(text);
+    }
   };
 
   const handleTranscribingState = (transcribing: boolean) => {
     setIsTranscribing(transcribing);
+  };
+
+  const switchToVoiceMode = () => {
+    // Navigate to voice chat mode
+    router.push('/voiceChat');
   };
 
   return (
@@ -76,6 +87,18 @@ export default function ChatScreen() {
         behavior={Platform.OS === "ios" ? "padding" : "height"}
         keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 5}
       >
+        {/* Header with Voice Mode Button - Added more padding top to avoid status bar */}
+        <View className="bg-[#22347C] px-4 pt-10 pb-4 flex-row justify-between items-center">
+          <Text className="text-white text-lg font-semibold">Text Chat</Text>
+          <TouchableOpacity
+            onPress={switchToVoiceMode}
+            className="bg-white/20 px-4 py-2 rounded-full flex-row items-center"
+          >
+            <IconSymbol name="mic.fill" size={16} color="#fff" />
+            <Text className="text-white text-sm ml-2 font-medium">Voice Mode</Text>
+          </TouchableOpacity>
+        </View>
+
         <View style={{ flex: 1 }}>
           <FlatList
             ref={flatListRef}
@@ -115,6 +138,9 @@ export default function ChatScreen() {
                         style={{ animationDelay: "0.4s" }}
                       ></View>
                     </View>
+                    <Text className="text-gray-500 text-xs mt-1">
+                      {isTranscribing ? "Transcribing..." : "AI is thinking..."}
+                    </Text>
                   </View>
                 </View>
               ) : null
@@ -124,6 +150,8 @@ export default function ChatScreen() {
               flatListRef.current?.scrollToEnd({ animated: true })
             }
           />
+          
+          {/* Input Area */}
           <View className="bg-white flex-row items-center px-4 py-2 border-t border-gray-200">
             <TextInput
               className="flex-1 border border-gray-300 rounded-full px-4 py-2 mr-2"
@@ -132,18 +160,22 @@ export default function ChatScreen() {
               onChangeText={setInput}
               onSubmitEditing={() => sendMessage()}
               returnKeyType="send"
-              editable={!loading}
+              editable={!loading && !isTranscribing}
             />
+            
+            {/* Voice Input Button */}
             <MicrophoneButton
               onTextRecognized={handleTextRecognized}
               disabled={loading || isTranscribing}
               className="mr-2"
               onTranscribingState={handleTranscribingState}
             />
+            
+            {/* Send Button */}
             <TouchableOpacity
               onPress={() => sendMessage()}
               className="bg-[#22347C] rounded-full p-2"
-              disabled={input.trim() === "" || loading}
+              disabled={input.trim() === "" || loading || isTranscribing}
             >
               <IconSymbol name="paperplane.fill" size={24} color="#fff" />
             </TouchableOpacity>

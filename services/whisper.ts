@@ -1,10 +1,14 @@
+// services/whisper.ts
 import { api2 } from './api';
+import * as FileSystem from 'expo-file-system';
 
 export interface WhisperTranscriptionResponse {
   transcript?: string;
   text?: string;
   error?: string;
   output?: string;
+  audioUrl?: string;
+  audioUri?: string;
 }
 
 export interface WhisperTranscriptionRequest {
@@ -15,95 +19,188 @@ export interface WhisperTranscriptionRequest {
 }
 
 /**
- * Send audio file to Whisper transcription webhook
- * @param request - The transcription request containing audio file details
- * @returns Promise with transcription result
+ * Send audio file to Whisper transcription webhook - BINARY RESPONSE ONLY
  */
 export const transcribeAudio = async (
   request: WhisperTranscriptionRequest,
   token: string,
   userId: string
-): Promise<string> => {
+): Promise<{ text?: string; audioUri?: string; success?: boolean }> => {
   try {
-    // Create form data with the audio file
+    console.log('Starting transcription with:', {
+      audioUri: request.audioUri,
+      audioType: request.audioType,
+      fileName: request.fileName
+    });
+
+    // Validate audio URI first
+    if (!request.audioUri) {
+      throw new Error('Audio URI is required');
+    }
+
     const formData = new FormData();
-    
-    // Add model parameter first (required by Groq API)
-    formData.append('model', 'whisper-large-v3-turbo');
-    
-    // Add response format
+    formData.append('model', request.model || 'whisper-large-v3-turbo');
     formData.append('response_format', 'json');
+    formData.append('audio', '1');
     
-    // Add audio file
-    formData.append('file', {
+    // Create proper file object for React Native
+    const audioFile = {
       uri: request.audioUri,
       type: request.audioType || 'audio/m4a',
-      name: request.fileName || 'recording.m4a',
-    } as any);
+      name: request.fileName || `recording_${Date.now()}.m4a`,
+    };
+    
+    formData.append('file', audioFile as any);
 
-    // Make HTTP request to the webhook endpoint using api2
-    const response = await api2.post<WhisperTranscriptionResponse>(
-      '/webhook-test/whisper-transcription',
+    console.log('Making API request to:', '/webhook-test/cosap_chat');
+    
+    // Get binary audio response
+    const audioResponse = await api2.post(
+      '/webhook-test/cosap_chat',
       formData,
       {
         headers: {
           'Content-Type': 'multipart/form-data',
           'Authorization': `Bearer ${token}`,
           'idUser': userId,
+          'Accept': 'audio/wav,audio/mp3,audio/m4a,*/*',
         },
+        responseType: 'arraybuffer', // Get binary data
+        timeout: 60000,
       }
     );
 
-    const result = response.data;
-    console.log('result:', result);
-    // Handle potential error in response
-    if (result?.error) {
-      throw new Error(result.error);
+    console.log('Binary audio response received:', {
+      size: audioResponse.data.byteLength,
+      status: audioResponse.status,
+      contentType: audioResponse.headers['content-type']
+    });
+
+    // Validate that we actually received audio data
+    if (!audioResponse.data || audioResponse.data.byteLength === 0) {
+      throw new Error('No audio data received from server');
     }
-    console.log('Whisper transcription result:', result);
-    // Return transcript or text, fallback to completion message
-    return result.transcript || result.text || result.output || '';
-  } catch (error) {
+
+    // Save the binary audio data to a local file
+    const audioUri = await saveBinaryAudioToFile(audioResponse.data, 'wav');
+    
+    // Verify the file was saved successfully
+    const fileInfo = await FileSystem.getInfoAsync(audioUri);
+    if (!fileInfo.exists) {
+      throw new Error('Failed to save audio file');
+    }
+
+    console.log('Audio file saved successfully:', {
+      uri: audioUri,
+      size: fileInfo.size
+    });
+    
+    return {
+      text: 'AI Voice Response', // More meaningful text
+      audioUri: audioUri,
+      success: true,
+    };
+
+  } catch (error: any) {
     console.error('Whisper transcription error:', error);
     
-    // Provide more specific error messages based on error type
-    if (error instanceof Error) {
-      if (error.message.includes('Network Error')) {
-        throw new Error('Network connection failed. Please check your internet connection.');
-      } else if (error.message.includes('404')) {
-        throw new Error('Transcription service not found. Please contact support.');
-      } else if (error.message.includes('500')) {
-        throw new Error('Transcription service error. Please try again later.');
-      } else if (error.message.includes('413')) {
-        throw new Error('Audio file too large. Please record a shorter message.');
-      } else if (error.message.includes('model is a required property')) {
-        throw new Error('Transcription service configuration error. Please contact support.');
+    // More detailed error logging
+    if (error.response) {
+      console.error('API Error Details:', {
+        status: error.response.status,
+        statusText: error.response.statusText,
+        headers: error.response.headers,
+        dataType: typeof error.response.data,
+        dataSize: error.response.data?.byteLength || 'unknown'
+      });
+      
+      // If we got binary data in an error response, try to save it for debugging
+      if (error.response.data instanceof ArrayBuffer && error.response.data.byteLength > 0) {
+        try {
+          const debugUri = await saveBinaryAudioToFile(error.response.data, 'wav');
+          console.log('Saved error response audio for debugging:', debugUri);
+          
+          // Maybe this is actually a successful response with the wrong status code?
+          return {
+            text: 'AI Voice Response (from error response)',
+            audioUri: debugUri,
+            success: true,
+          };
+        } catch (saveError) {
+          console.error('Could not save error response audio:', saveError);
+        }
       }
     }
     
-    throw new Error('Failed to transcribe audio. Please try again.');
+    // Provide more specific error messages
+    if (error.code === 'NETWORK_ERROR' || error.message === 'Network Error') {
+      throw new Error('Unable to connect to transcription service. Please check your internet connection.');
+    }
+    
+    if (error.response) {
+      throw new Error(`Transcription service error: ${error.response.status} - ${error.response.statusText}`);
+    }
+    
+    throw new Error(error instanceof Error ? error.message : 'Failed to transcribe audio.');
+  }
+};
+
+/**
+ * Save binary audio data to a local file
+ */
+const saveBinaryAudioToFile = async (
+  binaryData: ArrayBuffer, 
+  fileExtension: string = 'wav'
+): Promise<string> => {
+  try {
+    // Convert ArrayBuffer to base64
+    const uint8Array = new Uint8Array(binaryData);
+    const binaryString = uint8Array.reduce((data, byte) => data + String.fromCharCode(byte), '');
+    const base64Audio = btoa(binaryString);
+    
+    // Create a unique filename
+    const fileName = `ai_response_${Date.now()}.${fileExtension}`;
+    const fileUri = `${FileSystem.documentDirectory}${fileName}`;
+    
+    // Write the file
+    await FileSystem.writeAsStringAsync(fileUri, base64Audio, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+    
+    console.log('Audio file saved to:', fileUri);
+    
+    // Verify the file was written
+    const fileInfo = await FileSystem.getInfoAsync(fileUri);
+    console.log('File verification:', {
+      exists: fileInfo.exists,
+      size: 'size' in fileInfo ? fileInfo.size : undefined
+    });
+    
+    return fileUri;
+    
+  } catch (error) {
+    console.error('Error saving audio file:', error);
+    throw new Error('Failed to save audio response');
   }
 };
 
 /**
  * Validate audio file before sending to transcription service
- * @param audioUri - The URI of the audio file
- * @returns Promise<boolean> - Whether the audio file is valid
  */
 export const validateAudioFile = async (audioUri: string): Promise<boolean> => {
   try {
-    // Basic validation - check if URI exists
-    if (!audioUri) {
+    if (!audioUri || typeof audioUri !== 'string') {
+      console.warn('Audio URI is not a valid string:', audioUri);
       return false;
     }
 
-    // For web platform, we can check if the file exists
-    if (typeof window !== 'undefined') {
-      const response = await fetch(audioUri, { method: 'HEAD' });
-      return response.ok;
+    // For React Native, we can't easily validate file existence
+    // So we'll do basic URI validation
+    if (!audioUri.startsWith('file://') && !audioUri.startsWith('content://') && !audioUri.startsWith('http')) {
+      console.warn('Audio URI format may be invalid:', audioUri);
+      return false;
     }
 
-    // For mobile platforms, assume the URI is valid if it exists
     return true;
   } catch (error) {
     console.error('Audio file validation error:', error);
@@ -113,7 +210,6 @@ export const validateAudioFile = async (audioUri: string): Promise<boolean> => {
 
 /**
  * Get supported audio formats for transcription
- * @returns Array of supported MIME types
  */
 export const getSupportedAudioFormats = (): string[] => {
   return [
@@ -123,14 +219,13 @@ export const getSupportedAudioFormats = (): string[] => {
     'audio/webm',
     'audio/ogg',
     'audio/mp4',
+    'audio/aac',
   ];
 };
 
 /**
  * Check if audio format is supported
- * @param mimeType - The MIME type to check
- * @returns boolean - Whether the format is supported
  */
 export const isAudioFormatSupported = (mimeType: string): boolean => {
   return getSupportedAudioFormats().includes(mimeType);
-}; 
+};

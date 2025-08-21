@@ -1,112 +1,138 @@
-import { transcribeAudio, validateAudioFile } from '@/services/whisper';
-import AsyncStorage from "@react-native-async-storage/async-storage";
+// hooks/useMicrophone.ts
+import { useState, useRef } from 'react';
 import { Audio } from 'expo-av';
-import { useState } from 'react';
 import { Alert } from 'react-native';
 
 interface UseMicrophoneReturn {
   isRecording: boolean;
   isTranscribing: boolean;
+  audioUri: string | null;
   startRecording: () => Promise<void>;
   stopRecording: () => Promise<void>;
-  recognizedText: string;
-  resetRecognizedText: () => void;
+  resetAudioUri: () => void;
 }
 
 export const useMicrophone = (): UseMicrophoneReturn => {
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
-  const [recording, setRecording] = useState<Audio.Recording | null>(null);
-  const [recognizedText, setRecognizedText] = useState('');
+  const [audioUri, setAudioUri] = useState<string | null>(null);
+  const recordingRef = useRef<Audio.Recording | null>(null);
 
-  // Request audio permissions
-  const requestPermissions = async (): Promise<boolean> => {
-    const { status } = await Audio.requestPermissionsAsync();
-    if (status !== 'granted') {
-      Alert.alert('Permission required', 'Microphone permission is required to use voice input.');
-      return false;
-    }
-    return true;
-  };
-
-  // Start recording
   const startRecording = async (): Promise<void> => {
     try {
-      // Use expo-av for all platforms (web and mobile)
-      const hasPermission = await requestPermissions();
-      if (!hasPermission) return;
+      console.log('useMicrophone: Starting recording...');
 
+      // Request permissions
+      const { status } = await Audio.requestPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission Required', 'Please grant microphone permissions to record audio.');
+        return;
+      }
+
+      // Configure audio mode
       await Audio.setAudioModeAsync({
         allowsRecordingIOS: true,
         playsInSilentModeIOS: true,
+        staysActiveInBackground: true,
+        shouldDuckAndroid: true,
+        playThroughEarpieceAndroid: false,
       });
 
-      const { recording } = await Audio.Recording.createAsync(
-        Audio.RecordingOptionsPresets.HIGH_QUALITY
-      );
-      setRecording(recording);
+      // Create and start recording
+      const recording = new Audio.Recording();
+      await recording.prepareToRecordAsync({
+        android: {
+          extension: '.m4a',
+          outputFormat: Audio.AndroidOutputFormat.MPEG_4,
+          audioEncoder: Audio.AndroidAudioEncoder.AAC,
+          sampleRate: 44100,
+          numberOfChannels: 2,
+          bitRate: 128000,
+        },
+        ios: {
+          extension: '.m4a',
+          audioQuality: Audio.IOSAudioQuality.MAX,
+          sampleRate: 44100,
+          numberOfChannels: 2,
+          bitRate: 128000,
+          linearPCMBitDepth: 16,
+          linearPCMIsBigEndian: false,
+          linearPCMIsFloat: false,
+        },
+        web: {
+          mimeType: 'audio/webm;codecs=opus',
+          bitsPerSecond: 128000,
+        },
+      });
+
+      recordingRef.current = recording;
+      await recording.startAsync();
       setIsRecording(true);
-    } catch (err) {
-      console.error('Failed to start recording', err);
-      Alert.alert('Error', 'Failed to start recording');
+      console.log('useMicrophone: Recording started');
+
+    } catch (error) {
+      console.error('useMicrophone: Error starting recording:', error);
+      Alert.alert('Recording Error', 'Failed to start recording. Please try again.');
     }
   };
 
-  // Stop recording and process speech
   const stopRecording = async (): Promise<void> => {
     try {
-      // Stop recording
-      if (!recording) return;
+      console.log('useMicrophone: Stopping recording...');
+
+      if (!recordingRef.current) {
+        console.warn('useMicrophone: No active recording to stop');
+        return;
+      }
 
       setIsRecording(false);
-      await recording.stopAndUnloadAsync();
-      const uri = recording.getURI();
-      setRecording(null);
+      setIsTranscribing(true);
+
+      await recordingRef.current.stopAndUnloadAsync();
+      
+      // Get the recording URI
+      const uri = recordingRef.current.getURI();
+      console.log('useMicrophone: Recording stopped, URI:', uri);
 
       if (uri) {
-        try {
-          // Validate audio file before sending
-          const isValid = await validateAudioFile(uri);
-          if (!isValid) {
-            throw new Error('Invalid audio file');
-          }
-
-          // Send audio to whisper service for transcription
-          setIsTranscribing(true);
-          const token = await AsyncStorage.getItem("userToken");
-          const userId = await AsyncStorage.getItem("userId");
-          const transcript = await transcribeAudio({
-            audioUri: uri,
-            audioType: 'audio/m4a',
-            fileName: 'recording.m4a',
-            model: 'whisper-large-v3-turbo',
-          }, token || '', userId || '');
-          setRecognizedText(transcript);
-          console.log('Transcript:', transcript);
-        } catch (error) {
-          console.error('Transcription failed:', error);
-          setRecognizedText('Transcription failed. Please try again.');
-        } finally {
-          setIsTranscribing(false);
-        }
+        setAudioUri(uri);
+        console.log('useMicrophone: Audio URI set:', uri);
+      } else {
+        console.error('useMicrophone: No URI received from recording');
+        Alert.alert('Recording Error', 'Failed to get recording. Please try again.');
       }
-    } catch (err) {
-      console.error('Failed to stop recording', err);
-      Alert.alert('Error', 'Failed to stop recording');
+
+      recordingRef.current = null;
+      setIsTranscribing(false);
+
+      // Reset audio mode
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: false,
+        playsInSilentModeIOS: true,
+        staysActiveInBackground: false,
+        shouldDuckAndroid: true,
+        playThroughEarpieceAndroid: false,
+      });
+
+    } catch (error) {
+      console.error('useMicrophone: Error stopping recording:', error);
+      setIsRecording(false);
+      setIsTranscribing(false);
+      Alert.alert('Recording Error', 'Failed to stop recording properly.');
     }
   };
 
-  // Reset recognized text
-  const resetRecognizedText = (): void => {
-    setRecognizedText('');
+  const resetAudioUri = (): void => {
+    console.log('useMicrophone: Resetting audio URI');
+    setAudioUri(null);
   };
 
   return {
     isRecording,
     isTranscribing,
+    audioUri,
     startRecording,
     stopRecording,
-    recognizedText,
-    resetRecognizedText,
+    resetAudioUri,
   };
-}; 
+};
