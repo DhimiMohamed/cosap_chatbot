@@ -54,7 +54,7 @@ export const transcribeAudio = async (
 
     console.log('Making API request to:', '/webhook-test/cosap_chat');
     
-    // Get binary audio response
+    // Get binary audio response with optimized timeout
     const audioResponse = await api2.post(
       '/webhook-test/cosap_chat',
       formData,
@@ -66,7 +66,7 @@ export const transcribeAudio = async (
           'Accept': 'audio/wav,audio/mp3,audio/m4a,*/*',
         },
         responseType: 'arraybuffer', // Get binary data
-        timeout: 60000,
+        // timeout: 45000, 
       }
     );
 
@@ -76,27 +76,19 @@ export const transcribeAudio = async (
       contentType: audioResponse.headers['content-type']
     });
 
-    // Validate that we actually received audio data
+    // Quick validation - just check if we have data
     if (!audioResponse.data || audioResponse.data.byteLength === 0) {
       throw new Error('No audio data received from server');
     }
 
-    // Save the binary audio data to a local file
+    // Save the binary audio data to a local file immediately
     const audioUri = await saveBinaryAudioToFile(audioResponse.data, 'wav');
     
-    // Verify the file was saved successfully
-    const fileInfo = await FileSystem.getInfoAsync(audioUri);
-    if (!fileInfo.exists) {
-      throw new Error('Failed to save audio file');
-    }
-
-    console.log('Audio file saved successfully:', {
-      uri: audioUri,
-      size: fileInfo.size
-    });
+    console.log('Audio file saved, returning immediately:', audioUri);
     
+    // Return immediately without extensive validation to speed up display
     return {
-      text: 'AI Voice Response', // More meaningful text
+      text: 'AI Voice Response',
       audioUri: audioUri,
       success: true,
     };
@@ -104,41 +96,48 @@ export const transcribeAudio = async (
   } catch (error: any) {
     console.error('Whisper transcription error:', error);
     
-    // More detailed error logging
+    // Handle potential successful responses that come with error status codes
+    if (error.response?.data instanceof ArrayBuffer && error.response.data.byteLength > 0) {
+      console.log('Attempting to process audio from error response...');
+      try {
+        const audioUri = await saveBinaryAudioToFile(error.response.data, 'wav');
+        console.log('Successfully saved audio from error response:', audioUri);
+        
+        return {
+          text: 'AI Voice Response',
+          audioUri: audioUri,
+          success: true,
+        };
+      } catch (saveError) {
+        console.error('Could not save error response audio:', saveError);
+      }
+    }
+    
+    // More detailed error logging for debugging
     if (error.response) {
       console.error('API Error Details:', {
         status: error.response.status,
         statusText: error.response.statusText,
-        headers: error.response.headers,
         dataType: typeof error.response.data,
         dataSize: error.response.data?.byteLength || 'unknown'
       });
-      
-      // If we got binary data in an error response, try to save it for debugging
-      if (error.response.data instanceof ArrayBuffer && error.response.data.byteLength > 0) {
-        try {
-          const debugUri = await saveBinaryAudioToFile(error.response.data, 'wav');
-          console.log('Saved error response audio for debugging:', debugUri);
-          
-          // Maybe this is actually a successful response with the wrong status code?
-          return {
-            text: 'AI Voice Response (from error response)',
-            audioUri: debugUri,
-            success: true,
-          };
-        } catch (saveError) {
-          console.error('Could not save error response audio:', saveError);
-        }
-      }
     }
     
-    // Provide more specific error messages
+    // Provide specific error messages
     if (error.code === 'NETWORK_ERROR' || error.message === 'Network Error') {
-      throw new Error('Unable to connect to transcription service. Please check your internet connection.');
+      throw new Error('Network connection error. Please check your internet connection.');
     }
     
-    if (error.response) {
-      throw new Error(`Transcription service error: ${error.response.status} - ${error.response.statusText}`);
+    if (error.response?.status === 401) {
+      throw new Error('Authentication expired. Please log in again.');
+    }
+    
+    if (error.response?.status >= 500) {
+      throw new Error('Server error. Please try again in a moment.');
+    }
+    
+    if (error.code === 'ECONNABORTED') {
+      throw new Error('Request timeout. The server took too long to respond.');
     }
     
     throw new Error(error instanceof Error ? error.message : 'Failed to transcribe audio.');
@@ -146,17 +145,26 @@ export const transcribeAudio = async (
 };
 
 /**
- * Save binary audio data to a local file
+ * Save binary audio data to a local file - Optimized for speed
  */
 const saveBinaryAudioToFile = async (
   binaryData: ArrayBuffer, 
   fileExtension: string = 'wav'
 ): Promise<string> => {
   try {
-    // Convert ArrayBuffer to base64
+    // Convert ArrayBuffer to base64 more efficiently
     const uint8Array = new Uint8Array(binaryData);
-    const binaryString = uint8Array.reduce((data, byte) => data + String.fromCharCode(byte), '');
-    const base64Audio = btoa(binaryString);
+    
+    // Use a more efficient base64 conversion for large files
+    let binary = '';
+    const chunkSize = 8192;
+    
+    for (let i = 0; i < uint8Array.length; i += chunkSize) {
+      const chunk = uint8Array.slice(i, i + chunkSize);
+      binary += String.fromCharCode.apply(null, Array.from(chunk));
+    }
+    
+    const base64Audio = btoa(binary);
     
     // Create a unique filename
     const fileName = `ai_response_${Date.now()}.${fileExtension}`;
@@ -168,13 +176,6 @@ const saveBinaryAudioToFile = async (
     });
     
     console.log('Audio file saved to:', fileUri);
-    
-    // Verify the file was written
-    const fileInfo = await FileSystem.getInfoAsync(fileUri);
-    console.log('File verification:', {
-      exists: fileInfo.exists,
-      size: 'size' in fileInfo ? fileInfo.size : undefined
-    });
     
     return fileUri;
     

@@ -1,8 +1,7 @@
-// app\chat.tsx
-import MicrophoneButton from "@/components/MicrophoneButton";
 import { IconSymbol } from "@/components/ui/IconSymbol";
 import { sendChatPrompt } from "@/services/chat";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useRouter } from "expo-router";
 import { useRef, useState } from "react";
 import {
   FlatList,
@@ -12,16 +11,14 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  View,
-  Alert,
+  View
 } from "react-native";
-import { useRouter } from "expo-router";
+import Markdown from 'react-native-markdown-display';
 
 export default function ChatScreen() {
   const [messages, setMessages] = useState<any[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const [isTranscribing, setIsTranscribing] = useState(false);
   const flatListRef = useRef<FlatList<any>>(null);
   const router = useRouter();
 
@@ -64,20 +61,149 @@ export default function ChatScreen() {
     }
   };
 
-  const handleTextRecognized = (text: string) => {
-    // Send the transcribed text as a message
-    if (text.trim()) {
-      sendMessage(text);
-    }
-  };
-
-  const handleTranscribingState = (transcribing: boolean) => {
-    setIsTranscribing(transcribing);
-  };
-
   const switchToVoiceMode = () => {
     // Navigate to voice chat mode
     router.push('/voiceChat');
+  };
+
+  // Markdown styles for AI responses
+  const markdownStyles = {
+    body: {
+      color: '#374151', // gray-700
+    },
+    paragraph: {
+      marginTop: 0,
+      marginBottom: 8,
+    },
+    strong: {
+      fontWeight: 'bold' as 'bold',
+    },
+    em: {
+      fontStyle: 'italic' as 'italic',
+    },
+    code_inline: {
+      backgroundColor: '#f3f4f6', // gray-100
+      paddingHorizontal: 4,
+      paddingVertical: 2,
+      borderRadius: 4,
+      fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
+    },
+    code_block: {
+      backgroundColor: '#f3f4f6', // gray-100
+      padding: 12,
+      borderRadius: 8,
+      marginVertical: 8,
+      fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
+    },
+    fence: {
+      backgroundColor: '#f3f4f6', // gray-100
+      padding: 12,
+      borderRadius: 8,
+      marginVertical: 8,
+      fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
+    },
+    table: {
+      borderWidth: 1,
+      borderColor: '#d1d5db', // gray-300
+      borderRadius: 8,
+      marginVertical: 8,
+    },
+    thead: {
+      backgroundColor: '#f9fafb', // gray-50
+    },
+    tbody: {},
+    th: {
+      borderWidth: 1,
+      borderColor: '#d1d5db', // gray-300
+      padding: 8,
+      fontWeight: 'bold',
+      textAlign: 'center',
+    },
+    tr: {
+      borderBottomWidth: 1,
+      borderBottomColor: '#d1d5db', // gray-300
+    },
+    td: {
+      borderWidth: 1,
+      borderColor: '#d1d5db', // gray-300
+      padding: 8,
+      textAlign: 'left',
+    },
+    bullet_list: {
+      marginVertical: 8,
+    },
+    ordered_list: {
+      marginVertical: 8,
+    },
+    list_item: {
+      marginVertical: 2,
+    },
+    blockquote: {
+      backgroundColor: '#f9fafb', // gray-50
+      borderLeftWidth: 4,
+      borderLeftColor: '#22347C',
+      paddingLeft: 12,
+      paddingVertical: 8,
+      marginVertical: 8,
+      borderRadius: 4,
+    },
+    heading1: {
+      fontSize: 24,
+      fontWeight: 'bold',
+      marginVertical: 12,
+    },
+    heading2: {
+      fontSize: 20,
+      fontWeight: 'bold',
+      marginVertical: 10,
+    },
+    heading3: {
+      fontSize: 18,
+      fontWeight: 'bold',
+      marginVertical: 8,
+    },
+    heading4: {
+      fontSize: 16,
+      fontWeight: 'bold',
+      marginVertical: 6,
+    },
+    heading5: {
+      fontSize: 14,
+      fontWeight: 'bold',
+      marginVertical: 4,
+    },
+    heading6: {
+      fontSize: 12,
+      fontWeight: 'bold',
+      marginVertical: 4,
+    },
+    link: {
+      color: '#22347C',
+      textDecorationLine: 'underline' as 'underline',
+    },
+    hr: {
+      backgroundColor: '#d1d5db', // gray-300
+      height: 1,
+      marginVertical: 16,
+    },
+  };
+
+  const renderMessage = (item: any) => {
+    if (item.fromMe) {
+      // User messages - render as plain text
+      return (
+        <Text className="text-white">
+          {item.text}
+        </Text>
+      );
+    } else {
+      // AI messages - render as Markdown
+      return (
+        <Markdown style={markdownStyles}>
+          {item.text}
+        </Markdown>
+      );
+    }
   };
 
   return (
@@ -87,7 +213,7 @@ export default function ChatScreen() {
         behavior={Platform.OS === "ios" ? "padding" : "height"}
         keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 5}
       >
-        {/* Header with Voice Mode Button - Added more padding top to avoid status bar */}
+        {/* Header with Voice Mode Button */}
         <View className="bg-[#22347C] px-4 pt-10 pb-4 flex-row justify-between items-center">
           <Text className="text-white text-lg font-semibold">Text Chat</Text>
           <TouchableOpacity
@@ -111,20 +237,20 @@ export default function ChatScreen() {
                 className={`mb-2 flex-row ${item.fromMe ? "justify-end" : "justify-start"}`}
               >
                 <View
-                  className={`max-w-[70%] px-4 py-2 rounded-lg ${
-                    item.fromMe ? "bg-[#22347C]" : "bg-gray-200"
+                  className={`max-w-[85%] px-4 py-3 rounded-lg ${
+                    item.fromMe ? "bg-[#22347C]" : "bg-gray-100"
                   }`}
+                  style={{
+                    // Add extra padding for AI messages to accommodate formatting
+                    paddingVertical: item.fromMe ? 12 : 16,
+                  }}
                 >
-                  <Text
-                    className={item.fromMe ? "text-white" : "text-gray-800"}
-                  >
-                    {item.text}
-                  </Text>
+                  {renderMessage(item)}
                 </View>
               </View>
             )}
             ListFooterComponent={
-              loading || isTranscribing ? (
+              loading ? (
                 <View className="mb-2 flex-row justify-start">
                   <View className="max-w-[70%] px-4 py-2 rounded-lg bg-gray-200">
                     <View className="flex-row items-center space-x-1">
@@ -139,7 +265,7 @@ export default function ChatScreen() {
                       ></View>
                     </View>
                     <Text className="text-gray-500 text-xs mt-1">
-                      {isTranscribing ? "Transcribing..." : "AI is thinking..."}
+                      AI is thinking...
                     </Text>
                   </View>
                 </View>
@@ -160,22 +286,14 @@ export default function ChatScreen() {
               onChangeText={setInput}
               onSubmitEditing={() => sendMessage()}
               returnKeyType="send"
-              editable={!loading && !isTranscribing}
-            />
-            
-            {/* Voice Input Button */}
-            <MicrophoneButton
-              onTextRecognized={handleTextRecognized}
-              disabled={loading || isTranscribing}
-              className="mr-2"
-              onTranscribingState={handleTranscribingState}
+              editable={!loading}
             />
             
             {/* Send Button */}
             <TouchableOpacity
               onPress={() => sendMessage()}
               className="bg-[#22347C] rounded-full p-2"
-              disabled={input.trim() === "" || loading || isTranscribing}
+              disabled={input.trim() === "" || loading}
             >
               <IconSymbol name="paperplane.fill" size={24} color="#fff" />
             </TouchableOpacity>

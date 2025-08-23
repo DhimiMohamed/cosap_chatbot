@@ -85,6 +85,55 @@ export default function VoiceChatScreen() {
     }
   }, [isRecording, isTranscribing, startPulseAnimation, stopPulseAnimation]);
 
+  // Auto-scroll to bottom when new messages are added
+  useEffect(() => {
+    if (messages.length > 0) {
+      setTimeout(() => {
+        flatListRef.current?.scrollToEnd({ animated: true });
+      }, 100);
+    }
+  }, [messages]);
+
+  const playAudio = async (audioUri: string, messageId: number) => {
+    try {
+      console.log('Attempting to play audio:', audioUri);
+      
+      // Stop any currently playing audio
+      if (soundRef.current) {
+        await soundRef.current.unloadAsync();
+        soundRef.current = null;
+      }
+
+      setCurrentlyPlaying(messageId);
+
+      const { sound } = await Audio.Sound.createAsync({ uri: audioUri });
+      soundRef.current = sound;
+
+      sound.setOnPlaybackStatusUpdate((status) => {
+        if (status.isLoaded && status.didJustFinish) {
+          setCurrentlyPlaying(null);
+          sound.unloadAsync();
+          soundRef.current = null;
+        }
+      });
+
+      await sound.playAsync();
+    } catch (error) {
+      console.error("Error playing audio:", error);
+      setCurrentlyPlaying(null);
+      Alert.alert("Error", "Failed to play audio message");
+    }
+  };
+
+  const stopAudio = async () => {
+    if (soundRef.current) {
+      await soundRef.current.stopAsync();
+      await soundRef.current.unloadAsync();
+      soundRef.current = null;
+      setCurrentlyPlaying(null);
+    }
+  };
+
   const handleVoiceMessage = async (audioUri: string) => {
     console.log('handleVoiceMessage called with audioUri:', audioUri);
     
@@ -102,7 +151,7 @@ export default function VoiceChatScreen() {
       return;
     }
 
-    // Add user's voice message to chat
+    // Add user's voice message to chat immediately
     const userMessage: VoiceMessage = {
       id: Date.now(),
       text: "🎤 Voice message",
@@ -149,9 +198,8 @@ export default function VoiceChatScreen() {
         audioUriPath: response?.audioUri
       });
 
-      // Check if we have a successful response
-      if (response && response.success && response.audioUri) {
-        // Add AI response to messages
+      // Immediately add AI response when received - no complex validation
+      if (response && response.audioUri) {
         const aiMessage: VoiceMessage = {
           id: Date.now() + 1,
           text: response.text || '🎤 AI Audio Response',
@@ -159,38 +207,42 @@ export default function VoiceChatScreen() {
           audioUri: response.audioUri,
         };
         
-        console.log('Adding AI message to chat:', aiMessage);
-        setMessages((prev) => [...prev, aiMessage]);
+        console.log('Adding AI message to chat immediately:', aiMessage);
         
-      } else if (response && response.audioUri && !response.success) {
-        // Handle case where we got audio but success flag is false/undefined
-        console.warn('Received audio response but success flag is false/undefined');
-        const aiMessage: VoiceMessage = {
-          id: Date.now() + 1,
-          text: response.text || '🎤 AI Audio Response',
-          fromMe: false,
-          audioUri: response.audioUri,
-        };
-        setMessages((prev) => [...prev, aiMessage]);
+        // Add message immediately and update state
+        setMessages((prev) => {
+          const newMessages = [...prev, aiMessage];
+          console.log('Messages updated, total count:', newMessages.length);
+          return newMessages;
+        });
+
+        // Force UI update and scroll
+        setTimeout(() => {
+          flatListRef.current?.scrollToEnd({ animated: true });
+        }, 50);
+
+        // **NEW: Auto-play the AI response audio**
+        setTimeout(async () => {
+          try {
+            console.log('Auto-playing AI response audio:', response.audioUri);
+            await playAudio(response.audioUri!, aiMessage.id);
+          } catch (autoPlayError) {
+            console.error('Error auto-playing AI response:', autoPlayError);
+            // Don't show alert for auto-play errors to avoid interrupting UX
+          }
+        }, 200); // Small delay to ensure UI is updated
         
       } else {
-        // Handle cases where response is invalid
-        console.error('Invalid response received:', {
-          responseExists: !!response,
-          hasText: !!response?.text,
-          hasAudioUri: !!response?.audioUri,
-          success: response?.success,
-          fullResponse: response
-        });
+        // Handle invalid responses
+        console.error('Invalid response received:', response);
         
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: Date.now() + 1,
-            text: "I received your message but couldn't generate a proper response. Please try again.",
-            fromMe: false,
-          },
-        ]);
+        const errorMessage: VoiceMessage = {
+          id: Date.now() + 1,
+          text: "I received your message but couldn't generate a proper response. Please try again.",
+          fromMe: false,
+        };
+        
+        setMessages((prev) => [...prev, errorMessage]);
       }
     } catch (error: any) {
       console.error("Voice message error:", error);
@@ -210,57 +262,16 @@ export default function VoiceChatScreen() {
       Alert.alert("Error", errorMessage);
 
       // Add error message to chat
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: Date.now() + 1,
-          text: errorMessage,
-          fromMe: false,
-        },
-      ]);
+      const errorMsg: VoiceMessage = {
+        id: Date.now() + 1,
+        text: errorMessage,
+        fromMe: false,
+      };
+      
+      setMessages((prev) => [...prev, errorMsg]);
     } finally {
       setLoading(false);
       setIsTranscribing(false);
-    }
-  };
-
-  const playAudio = async (audioUri: string, messageId: number) => {
-    try {
-      console.log('Attempting to play audio:', audioUri);
-      
-      // Stop any currently playing audio
-      if (soundRef.current) {
-        await soundRef.current.unloadAsync();
-        soundRef.current = null;
-      }
-
-      setCurrentlyPlaying(messageId);
-
-      const { sound } = await Audio.Sound.createAsync({ uri: audioUri });
-      soundRef.current = sound;
-
-      sound.setOnPlaybackStatusUpdate((status) => {
-        if (status.isLoaded && status.didJustFinish) {
-          setCurrentlyPlaying(null);
-          sound.unloadAsync();
-          soundRef.current = null;
-        }
-      });
-
-      await sound.playAsync();
-    } catch (error) {
-      console.error("Error playing audio:", error);
-      setCurrentlyPlaying(null);
-      Alert.alert("Error", "Failed to play audio message");
-    }
-  };
-
-  const stopAudio = async () => {
-    if (soundRef.current) {
-      await soundRef.current.stopAsync();
-      await soundRef.current.unloadAsync();
-      soundRef.current = null;
-      setCurrentlyPlaying(null);
     }
   };
 
@@ -339,9 +350,14 @@ export default function VoiceChatScreen() {
           renderItem={renderMessage}
           contentContainerStyle={{ padding: 16, paddingBottom: 20 }}
           showsVerticalScrollIndicator={false}
-          onContentSizeChange={() =>
-            flatListRef.current?.scrollToEnd({ animated: true })
-          }
+          onLayout={() => {
+            // Scroll to end when layout changes
+            if (messages.length > 0) {
+              setTimeout(() => {
+                flatListRef.current?.scrollToEnd({ animated: true });
+              }, 100);
+            }
+          }}
           ListFooterComponent={
             loading || isTranscribing ? (
               <View className="mb-4 flex-row justify-start">
